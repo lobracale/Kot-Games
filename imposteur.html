@@ -48,7 +48,7 @@ input.up{text-transform:uppercase;text-align:center;letter-spacing:4px}
 <script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
 </head>
 <body>
-<header class="top"><a href="index.html#jeux">← Retour à mes jeux</a></header>
+<header class="top"><a href="jeux.html">← Retour à mes jeux</a></header>
 <h1>L’imposteur</h1>
 <main id="app"></main>
 <script>
@@ -135,15 +135,16 @@ var TP="imposteur-loic-v1/";
 var BR=["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt","wss://test.mosquitto.org:8081"];
 var GR=["ABCDEFGH","JKLMNPQR","STUVWXYZ"];
 function pub(t,m){try{if(N&&N.peer&&N.peer.connected)N.peer.publish(t,JSON.stringify(m))}catch(e){}}
-function mqs(cl,f){cl.on("message",function(t,p){var m;try{m=JSON.parse(new TextDecoder().decode(p))}catch(e){return}f(m)})}
+function mqs(cl,f){cl.on("message",function(t,p){var m;try{m=JSON.parse(new TextDecoder().decode(p))}catch(e){return}f(m,t)})}
 function gid(i){return document.getElementById(i)}
 function nres(){
+  if(N&&N.timer){clearTimeout(N.timer);N.timer=null}
   if(N&&N.peer){var p=N.peer;try{
-    if(N.isHost)p.publish(TP+N.code+"/all",JSON.stringify({t:"hostbye"}));
+    if(N.isHost&&N.code)p.publish(TP+N.code+"/all",JSON.stringify({t:"hostbye"}));
     else if(N.cid&&N.code)p.publish(TP+N.code+"/h",JSON.stringify({t:"bye",from:N.cid}));
     p.end(true);
   }catch(e){}}
-  N={peer:null,conn:null,conns:{},isHost:false,code:"",name:N?N.name:"",err:"",G:null,V:null,show:false,wait:false,cid:""};
+  N={peer:null,conn:null,conns:{},isHost:false,code:"",name:N?N.name:"",err:"",G:null,V:null,show:false,wait:false,cid:"",timer:null};
 }
 function onlineInit(){
   S.msg="";S.step="online";nres();
@@ -163,12 +164,12 @@ function adv(){
   var G=N.G;
   if(G.phase==="clue"){
     var n=G.order.length,total=n*G.rounds;
-    while(G.clues.length<total){
+    while(n>0&&G.clues.length<total){
       var id=G.order[G.clues.length%n],p=pl(id);
       if(p&&p.on)break;
       G.clues.push({id:id,text:"(absent)"});
     }
-    if(G.clues.length>=total)G.phase="vote";
+    if(n>0&&G.clues.length>=total)G.phase="vote";
   }
   if(G.phase==="vote"){
     var need=G.order.filter(function(id){var p=pl(id);return p&&p.on});
@@ -185,14 +186,14 @@ function broadcast(){
 function hostMsg(id,m,conn){
   var G=N.G;if(!G||!m)return;
   if(m.t==="join"){
-    if(G.phase!=="lobby"){conn.send({t:"err",m:"La partie a déjà commencé."});return}
-    if(G.players.length>=12){conn.send({t:"err",m:"La partie est pleine."});return}
+    if(G.phase!=="lobby"){if(conn)conn.send({t:"err",m:"La partie a déjà commencé."});return}
+    if(G.players.length>=12){if(conn)conn.send({t:"err",m:"La partie est pleine."});return}
     var nm=String(m.name||"Joueur").trim().slice(0,16)||"Joueur",base=nm,k=2;
     while(G.players.some(function(p){return p.name===nm}))nm=base+" "+(k++);
     N.conns[id]=conn;G.players.push({id:id,name:nm,on:true});
   }else if(m.t==="clue"){
     var n=G.order.length;
-    if(G.phase!=="clue"||G.order[G.clues.length%n]!==id)return;
+    if(n===0||G.phase!=="clue"||G.order[G.clues.length%n]!==id)return;
     var tx=String(m.text||"").trim().slice(0,24);if(!tx)return;
     G.clues.push({id:id,text:tx});
   }else if(m.t==="vote"){
@@ -219,8 +220,9 @@ function oCreate(name){
     if(k>=BR.length){N.wait=false;N.err="Impossible de joindre le serveur de jeu (réseau bloqué ?).";return oRender()}
     var code=mk(k),done=false;
     var cl=mqtt.connect(BR[k],{clientId:"impH"+code+Math.random().toString(36).slice(2,8),keepalive:30,reconnectPeriod:2000,connectTimeout:7000,will:{topic:TP+code+"/all",payload:JSON.stringify({t:"hostbye"}),qos:0}});
-    cl.on("error",function(){});
     var t=setTimeout(function(){if(!done){done=true;try{cl.end(true)}catch(e){}tryB(k+1)}},8000);
+    if(N)N.timer=t;
+    cl.on("error",function(){});
     cl.on("connect",function(){
       if(done)return;done=true;clearTimeout(t);
       N.peer=cl;N.isHost=true;N.code=code;
@@ -232,7 +234,7 @@ function oCreate(name){
       });
     });
     mqs(cl,function(m){
-      if(N.peer!==cl||!m||!m.from)return;
+      if(!N||N.peer!==cl||!m||!m.from)return;
       var id=m.from;
       hostMsg(id,m,{send:function(x){pub(TP+code+"/c/"+id,x)}});
     });
@@ -251,6 +253,7 @@ function oStart(rounds){
   adv();broadcast();
 }
 function oFail(msg){
+  if(N&&N.timer){clearTimeout(N.timer);N.timer=null}
   N.err=msg;N.wait=false;N.V=null;N.code="";
   var p=N.peer;N.peer=null;N.conn=null;N.cid="";
   if(p){try{p.end(true)}catch(e){}}
@@ -265,19 +268,20 @@ function oJoin(name,code){
   var cl=mqtt.connect(BR[bi],{clientId:"impC"+N.cid,keepalive:30,reconnectPeriod:2000,connectTimeout:7000,will:{topic:TP+code+"/h",payload:JSON.stringify({t:"bye",from:N.cid}),qos:0}});
   N.peer=cl;
   var joined=false;
-  var t=setTimeout(function(){if(!joined&&N.peer===cl){clearTimeout(t);oFail("Partie introuvable ou hôte déconnecté.")}},9000);
+  var t=setTimeout(function(){if(!joined&&N&&N.peer===cl){clearTimeout(t);oFail("Partie introuvable ou hôte déconnecté.")}},9000);
+  N.timer=t;
   cl.on("error",function(){});
   cl.on("connect",function(){
-    if(N.peer!==cl)return;
+    if(!N||N.peer!==cl)return;
     cl.subscribe([TP+code+"/c/"+N.cid,TP+code+"/all"],function(err){
       if(err){clearTimeout(t);return oFail("Erreur réseau.")}
       N.conn={send:function(m){m.from=N.cid;pub(TP+code+"/h",m)}};
       N.conn.send({t:joined?"sync":"join",name:name});
     });
   });
-  mqs(cl,function(m){
-    if(N.peer!==cl||!m)return;
-    if(m.t==="hostbye"){clearTimeout(t);return oFail("L’hôte a fermé la partie.")}
+  mqs(cl,function(m,topic){
+    if(!N||N.peer!==cl||!m)return;
+    if(m.t==="hostbye"||(topic&&topic.indexOf("/all")>=0&&m.t==="hostbye")){clearTimeout(t);return oFail("L’hôte a fermé la partie.")}
     if(m.t==="state"){
       if(!joined){joined=true;clearTimeout(t);N.wait=false}
       if(!N.V||N.V.phase!==m.v.phase)N.show=false;
@@ -286,6 +290,7 @@ function oJoin(name,code){
   });
 }
 function oSend(m){
+  if(!N)return;
   if(N.isHost)hostMsg("H",m,null);
   else if(N.conn)N.conn.send(m);
 }
@@ -321,7 +326,7 @@ function oRender(){
       if(!N.show)h+='<button id="osw">Afficher mon mot</button>';
       else h+='<p>Ton mot est :</p><div class="big">'+esc(V.word)+'</div><button class="ghost" id="ohd">Masquer</button>';
       h+='</div>';
-      if(V.phase==="clue"){
+      if(V.phase==="clue"&&n>0){
         var turnId=V.order[V.clues.length%n],rd=Math.floor(V.clues.length/n)+1;
         h+='<div class="card center"><h2>Tour '+rd+' / '+V.rounds+'</h2>';
         if(turnId===V.me){h+='<p>C’est à <b>toi</b> d’écrire un mot.</p><input id="ocl" maxlength="24" placeholder="Ton indice" autocomplete="off"><button id="ook">Valider</button>'}
@@ -374,11 +379,17 @@ function oRender(){
 }
 function oBind(){
   function $(i){return document.getElementById(i)}
-  if($("onm"))$("onm").oninput=function(){if(N)N.name=this.value};
-  if($("ocd"))$("ocd").oninput=function(){
-    this.value=this.value.toUpperCase().replace(/[^A-Z]/g,"").slice(0,4);
-    if(N)N.code=this.value;
-  };
+  if($("onm")){
+    $("onm").oninput=function(){if(N)N.name=this.value};
+    $("onm").onkeydown=function(e){if(e.key==="Enter"&&$("ocr"))$("ocr").click()};
+  }
+  if($("ocd")){
+    $("ocd").oninput=function(){
+      this.value=this.value.toUpperCase().replace(/[^A-Z]/g,"").slice(0,4);
+      if(N)N.code=this.value;
+    };
+    $("ocd").onkeydown=function(e){if(e.key==="Enter"&&$("ojn"))$("ojn").click()};
+  }
   if($("ocr"))$("ocr").onclick=function(){
     var nm=($("onm")?$("onm").value:N.name).trim()||"Hôte";
     N.name=nm;oCreate(nm);
@@ -389,8 +400,7 @@ function oBind(){
     N.name=nm;oJoin(nm,cd);
   };
   if($("obk"))$("obk").onclick=function(){
-    if(N&&N.peer){try{N.peer.end(true)}catch(e){}}
-    N=null;S.step="home";render();
+    nres();N=null;S.step="home";render();
   };
   if($("ord"))$("ord").onchange=function(){if(N&&N.G)N.G.rounds=+this.value};
   if($("ord2"))$("ord2").onchange=function(){if(N&&N.G)N.G.rounds=+this.value};
@@ -426,6 +436,15 @@ function oBind(){
     nres();N=null;S.step="home";render();
   };
 }
+window.addEventListener("beforeunload",function(){
+  if(N&&N.peer){
+    try{
+      if(N.isHost&&N.code)N.peer.publish(TP+N.code+"/all",JSON.stringify({t:"hostbye"}));
+      else if(N.cid&&N.code)N.peer.publish(TP+N.code+"/h",JSON.stringify({t:"bye",from:N.cid}));
+      N.peer.end(true);
+    }catch(e){}
+  }
+});
 render();
 </script>
 </body>

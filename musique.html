@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="theme-color" content="#0c1210">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Trouver la musique – Loïc Bracale</title>
+<style>
+:root{
+  --bg:#0c1210;--panel:#141d19;--soft:#1e2b25;--line:#25362f;
+  --ink:#e8f1ec;--muted:#93a89d;--accent:#5cff8a;--accent-ink:#06160c;--warn:#ffd95a;
+  box-sizing:border-box;color-scheme:dark
+}
+*,*::before,*::after{box-sizing:inherit}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font:1.05rem/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh
+}
+.top{border-bottom:1px solid var(--line);padding:.8rem 1.25rem}
+.top a{color:var(--muted);text-decoration:none;font-weight:600}
+.top a:hover{color:var(--accent)}
+h1{
+  color:var(--ink);text-align:center;font-size:clamp(2.2rem,8.5vw,3.8rem);
+  font-weight:900;letter-spacing:-.03em;line-height:1;margin:2rem 12px 1rem
+}
+main{max-width:540px;margin:0 auto;padding:12px 16px 40px}
+.card{
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  padding:22px;margin-bottom:14px;text-align:center
+}
+.hud{
+  display:flex;justify-content:space-between;gap:10px;
+  color:var(--muted);font-size:.95rem;margin-bottom:14px
+}
+.hud b{color:var(--accent)}
+.hint{color:var(--muted);font-size:.95rem;margin:10px 0 18px}
+button{
+  font:inherit;cursor:pointer;border:2px solid var(--accent);border-radius:8px;
+  background:var(--accent);color:var(--accent-ink);font-weight:700;
+  padding:11px 16px;width:100%;font-size:1rem;margin-top:8px
+}
+button:hover{background:#8dffad}
+button.choice{
+  background:var(--soft);color:var(--ink);border-color:var(--line);text-align:left
+}
+button.choice:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+button.choice.ok{background:rgba(92,255,138,.2);border-color:var(--accent);color:var(--accent)}
+button.choice.ko{background:rgba(255,92,92,.15);border-color:#ff5c5c;color:#ff9494}
+button.ghost{background:transparent;color:var(--accent)}
+button.ghost:hover{background:rgba(92,255,138,.1)}
+.feedback{margin-top:12px;font-weight:700;color:var(--warn)}
+.feedback.good{color:var(--accent)}
+</style>
+</head>
+<body>
+<header class="top"><a href="jeux.html">← Retour à mes jeux</a></header>
+<h1>Trouver la musique</h1>
+<main id="app"></main>
+<script>
+(function(){
+  /* Fréquences (Hz) et durées (s) pour un petit motif mélodique */
+  var TRACKS=[
+    {
+      title:"Ode à la joie",
+      artist:"Classique",
+      hint:"Thème classique célèbre, simple et entraînant",
+      notes:[[329.63,.28],[329.63,.28],[349.23,.28],[392.00,.28],[392.00,.28],[349.23,.28],[329.63,.28],[293.66,.35]]
+    },
+    {
+      title:"Frère Jacques",
+      artist:"Comptine",
+      hint:"Mélodie répétitive montante en boucle",
+      notes:[[261.63,.26],[293.66,.26],[329.63,.26],[261.63,.32],[261.63,.26],[293.66,.26],[329.63,.26],[261.63,.32]]
+    },
+    {
+      title:"Au clair de la lune",
+      artist:"Traditionnel",
+      hint:"Début doux avec trois notes identiques",
+      notes:[[261.63,.26],[261.63,.26],[261.63,.26],[293.66,.26],[329.63,.36],[293.66,.36],[261.63,.26],[329.63,.26]]
+    },
+    {
+      title:"Niveau Arcade",
+      artist:"Chiptune",
+      hint:"Ambiance rétro 8-bit de début de niveau",
+      notes:[[440.00,.18],[554.37,.18],[659.25,.18],[880.00,.32],[659.25,.18],[783.99,.32]]
+    },
+    {
+      title:"Alerte Nocturne",
+      artist:"Synthé",
+      hint:"Motif sombre et rapide en deux temps",
+      notes:[[220.00,.20],[233.08,.20],[220.00,.20],[196.00,.26],[220.00,.20],[261.63,.30]]
+    },
+    {
+      title:"Victoire Rapide",
+      artist:"Fanfare",
+      hint:"Petite montée joyeuse de fin de manche",
+      notes:[[392.00,.16],[493.88,.16],[587.33,.16],[783.99,.38]]
+    }
+  ];
+
+  var app=document.getElementById("app");
+  var audioCtx=null;
+  var state={
+    round:0,
+    totalRounds:5,
+    score:0,
+    current:null,
+    choices:[],
+    answered:false,
+    picked:null
+  };
+
+  function playMelody(notes){
+    try{
+      var Ctx=window.AudioContext||window.webkitAudioContext;
+      if(!Ctx)return;
+      if(!audioCtx)audioCtx=new Ctx();
+      if(audioCtx.state==="suspended")audioCtx.resume();
+      var now=audioCtx.currentTime+0.04;
+      notes.forEach(function(n){
+        var osc=audioCtx.createOscillator();
+        var gain=audioCtx.createGain();
+        osc.type="triangle";
+        osc.frequency.setValueAtTime(n[0],now);
+        gain.gain.setValueAtTime(0.14,now);
+        gain.gain.exponentialRampToValueAtTime(0.001,now+n[1]);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now+n[1]+0.02);
+        now+=n[1]+0.04;
+      });
+    }catch(e){}
+  }
+
+  function shuffle(arr){
+    var a=arr.slice();
+    for(var i=a.length-1;i>0;i--){
+      var j=Math.floor(Math.random()*(i+1));
+      var t=a[i];a[i]=a[j];a[j]=t;
+    }
+    return a;
+  }
+
+  function startGame(){
+    state.round=0;
+    state.score=0;
+    nextRound();
+  }
+
+  function nextRound(){
+    if(state.round>=state.totalRounds){
+      state.current=null;
+      render();
+      return;
+    }
+    state.round++;
+    state.answered=false;
+    state.picked=null;
+    var pool=shuffle(TRACKS);
+    state.current=pool[0];
+    state.choices=shuffle(pool.slice(0,4));
+    render();
+    playMelody(state.current.notes);
+  }
+
+  function choose(title){
+    if(state.answered||!state.current)return;
+    state.answered=true;
+    state.picked=title;
+    if(title===state.current.title)state.score++;
+    render();
+  }
+
+  function render(){
+    var h='<div class="card">';
+    if(!state.current){
+      h+='<h2>Partie terminée</h2>';
+      h+='<p class="hint">Ton score final : <b>'+state.score+' / '+state.totalRounds+'</b></p>';
+      h+='<button id="again">Rejouer</button>';
+      h+='</div>';
+      app.innerHTML=h;
+      document.getElementById("again").onclick=startGame;
+      return;
+    }
+
+    h+='<div class="hud"><span>Manche <b>'+state.round+' / '+state.totalRounds+'</b></span><span>Score : <b>'+state.score+'</b></span></div>';
+    h+='<h2>Quel est cet extrait ?</h2>';
+    h+='<p class="hint">'+state.current.hint+'</p>';
+    h+='<button type="button" class="ghost" id="replaySound">▶ Réécouter l’extrait</button>';
+
+    state.choices.forEach(function(item){
+      var cls="choice";
+      if(state.answered){
+        if(item.title===state.current.title)cls+=" ok";
+        else if(item.title===state.picked)cls+=" ko";
+      }
+      h+='<button type="button" class="'+cls+'" data-ans="'+item.title.replace(/"/g,"&quot;")+'"'+(state.answered?' disabled':'')+'>'+item.title+' <span style="opacity:.65">('+item.artist+')</span></button>';
+    });
+
+    if(state.answered){
+      var ok=state.picked===state.current.title;
+      h+='<div class="feedback'+(ok?' good':'')+'">'+(ok?'Bonne réponse !':'Raté, c’était « '+state.current.title+' ».')+'</div>';
+      h+='<button type="button" id="nextBtn">'+(state.round<state.totalRounds?'Manche suivante':'Voir le score')+'</button>';
+    }
+
+    h+='</div>';
+    app.innerHTML=h;
+
+    document.getElementById("replaySound").onclick=function(){
+      playMelody(state.current.notes);
+    };
+    [].forEach.call(document.querySelectorAll("[data-ans]"),function(btn){
+      btn.onclick=function(){choose(btn.getAttribute("data-ans"))};
+    });
+    var nxt=document.getElementById("nextBtn");
+    if(nxt)nxt.onclick=nextRound;
+  }
+
+  startGame();
+})();
+</script>
+</body>
+</html>
